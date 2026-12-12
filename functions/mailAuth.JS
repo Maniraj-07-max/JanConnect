@@ -1,14 +1,23 @@
 const nodemailer = require('nodemailer');
-const { randomInt, timingSafeEqual } = require('node:crypto');
+const { createHash, randomBytes, randomInt, timingSafeEqual } = require('node:crypto');
  // It is important to use timingSafeEqual to prevent timing attacks when comparing OTPs.
 
-const OTP_TTL_MS = 5 * 60 * 1000;
- // Basically five minutes in MS since thats standard
+const configuredOtpTtlMs = Number(process.env.OTP_TTL_MS);
+const OTP_TTL_MS =
+  Number.isFinite(configuredOtpTtlMs) && configuredOtpTtlMs > 0
+    ? configuredOtpTtlMs
+    : 5 * 60 * 1000;
+const SIGNUP_PROOF_TTL_MS = OTP_TTL_MS;
 
-const MAX_OTP_ATTEMPTS = 5;
+const configuredMaxOtpAttempts = Number(process.env.MAX_OTP_ATTEMPTS);
+const MAX_OTP_ATTEMPTS =
+  Number.isInteger(configuredMaxOtpAttempts) && configuredMaxOtpAttempts > 0
+    ? configuredMaxOtpAttempts
+    : 5;
 
 const pendingOtps = new Map();
 const lastOtpRequestAt = new Map();
+const signupProofs = new Map();
 // These maps store what Otp is pending and also when last opt was requested.
 
 const configuredCooldownMs = Number(process.env.CoolDownOnMailRequest);
@@ -18,7 +27,11 @@ const OTP_RESEND_COOLDOWN_MS =
     : 60000;
 // Cooldown period for resending OTPs (1 minute)
 
-const OTP_CLEANUP_INTERVAL_MS = process.env.OTP_CLEANUP_INTERVAL_MS;
+const configuredCleanupIntervalMs = Number(process.env.OTP_CLEANUP_INTERVAL_MS);
+const OTP_CLEANUP_INTERVAL_MS =
+  Number.isFinite(configuredCleanupIntervalMs) && configuredCleanupIntervalMs > 0
+    ? configuredCleanupIntervalMs
+    : 60 * 1000;
 const otpCleanupTimer = setInterval(() => {
   const now = Date.now();
 
@@ -31,6 +44,12 @@ const otpCleanupTimer = setInterval(() => {
   for (const [recipient, lastRequestAt] of lastOtpRequestAt) {
     if (now - lastRequestAt >= OTP_RESEND_COOLDOWN_MS) {
       lastOtpRequestAt.delete(recipient);
+    }
+  }
+
+  for (const [proofHash, proof] of signupProofs) {
+    if (now >= proof.expiresAt) {
+      signupProofs.delete(proofHash);
     }
   }
 }, OTP_CLEANUP_INTERVAL_MS);
@@ -64,6 +83,44 @@ function normalizeEmail(email) {
 }
 // Above is done purely for consistency and Case insensitivity. 
 
+function hashSignupProof(proof) {
+  return createHash('sha256').update(proof).digest('hex');
+}
+
+function issueSignupProof(email) {
+  for (const [proofHash, proof] of signupProofs) {
+    if (proof.email === email) {
+      signupProofs.delete(proofHash);
+    }
+  }
+
+  const proof = randomBytes(32).toString('base64url');
+  signupProofs.set(hashSignupProof(proof), {
+    email,
+    expiresAt: Date.now() + SIGNUP_PROOF_TTL_MS,
+  });
+  return proof;
+}
+
+function consumeSignupProof(proof) {
+  if (typeof proof !== 'string' || !proof) {
+    return null;
+  }
+
+  const proofHash = hashSignupProof(proof);
+  const pending = signupProofs.get(proofHash);
+  if (!pending) {
+    return null;
+  }
+
+  signupProofs.delete(proofHash);
+  if (Date.now() >= pending.expiresAt) {
+    return null;
+  }
+
+  return pending.email;
+}
+
 async function sendOtp(email) {
   const recipient = normalizeEmail(email); 
   const now = Date.now(); // Save the request time for checking the cooldown
@@ -89,6 +146,7 @@ async function sendOtp(email) {
       to: recipient,
       subject: 'Your JanConnect verification code',
       text: `Your OTP is ${otp}. It expires in 5 minutes.`,
+      html: `<p>Your OTP is <strong>${otp}</strong>.</p><p>It expires in 5 minutes.</p>`,
     });
   } catch (error) {
     if (lastOtpRequestAt.get(recipient) === now) {
@@ -141,7 +199,7 @@ function verifyOtp(email, submittedOtp) {
     return false;
   }
   pendingOtps.delete(recipient);
-  return true;
+  return issueSignupProof(recipient);
 }
 
-module.exports = { sendMail, sendOtp, verifyOtp };
+module.exports = { consumeSignupProof, sendOtp, verifyOtp };
