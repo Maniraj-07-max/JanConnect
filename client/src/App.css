@@ -191,3 +191,41 @@
     margin-top: 32px;
   }
 }
+
+
+
+.map-wrapper {
+  height: 100vh;
+  position: relative;
+}
+
+.map {
+  height: 100%;
+}
+
+
+.map-controls {
+  position: absolute;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+}
+.map-controls button:hover {
+  background: #e5e5e5;
+}
+.map-controls button:active {
+  background: #6c7eb8;
+}
+
+
+
+.map-controls button {
+  width: 190px;
+  padding: 12px 22px;
+  border: #2d4fbe;
+  border-width: 10px;
+  border-radius: 20px;
+  background: rgb(135, 142, 204);
+  cursor: pointer;
+}
